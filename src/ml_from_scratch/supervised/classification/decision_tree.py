@@ -235,6 +235,8 @@ def entropy(y: pd.Series) -> float:
     
     rows_n: int = y.shape[0]
     labels: pd.Series = y.value_counts()
+    labels = labels[labels > 0] # fix log2(0) error
+
     result:float = 0.0
     for i in range(labels.shape[0]):
         probability = labels.iloc[i] / rows_n
