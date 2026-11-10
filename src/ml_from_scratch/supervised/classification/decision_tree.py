@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import ctypes
 
 
 class DecisionTreeClassifier:
@@ -14,6 +15,19 @@ class DecisionTreeClassifier:
         self.criterion : str= criterion
         self.max_depth : int= max_depth
         self.random_state : int= random_state
+
+        lib = ctypes.CDLL("/home/user/Desktop/machine-learning-from-scratch/src/ml_from_scratch/c_backend/src/dt.so")
+        self.entropy_func = lib.entropy
+        self.information_gain_func = lib.information_gain
+
+        self.entropy_func.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]
+        self.entropy_func.restype = ctypes.c_double
+
+        self.information_gain_func.argtypes = [ctypes.POINTER(ctypes.c_int),ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double]
+        self.information_gain_func.restype = ctypes.c_double
+
+
+
 
 
     @property
@@ -187,7 +201,7 @@ class DecisionTreeClassifier:
             return y.mode().iloc[0] # vote
         
         gains = { # calculating IG for each feature
-            feature: information_gain(x, y, feature)
+            feature: self.information_gain(x, y, feature)
             for feature in features
         }
 
@@ -216,78 +230,148 @@ class DecisionTreeClassifier:
         
         
 
-def entropy(y: pd.Series) -> float:
-    """
-    Calculate the entropy of the target labels.
+    def entropy(self, y: pd.Series) -> float:
+        """
+        Calculate the entropy of the target labels.
 
-    :param y: Target class labels.
-    :type y: pandas.Series
+        :param y: Target class labels.
+        :type y: pandas.Series
 
-    :returns: Entropy of the labels, measured in bits.
-    :rtype: float
+        :returns: Entropy of the labels, measured in bits.
+        :rtype: float
 
-    :raises ValueError: If ``y`` is empty or contains missing values.
-    """
-    if y.empty:
-        raise ValueError("y must not be empty.")
-    if y.isna().any():
-        raise ValueError("y must not contain missing values.")
+        :raises ValueError: If ``y`` is empty or contains missing values.
+        """
+        if y.empty:
+            raise ValueError("y must not be empty.")
+        if y.isna().any():
+            raise ValueError("y must not contain missing values.")
+        
+        rows_n: int = y.shape[0]
+        labels: pd.Series = y.value_counts() # this is a series with index as label and value as count of that label.
+        labels = labels[labels > 0] # fix log2(0) error
+
+        labels_array = labels.to_numpy(dtype=np.int32).ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        result: float = self.entropy_func(labels_array, len(labels), rows_n)
+        return result
     
-    rows_n: int = y.shape[0]
-    labels: pd.Series = y.value_counts()
-    labels = labels[labels > 0] # fix log2(0) error
-
-    result:float = 0.0
-    for i in range(labels.shape[0]):
-        probability = labels.iloc[i] / rows_n
-        result += probability * np.log2(probability)
-    return -result
+        # result:float = 0.0
+        # for i in range(labels.shape[0]):
+        #     probability = labels.iloc[i] / rows_n # The frequency of specific label divied by total rows.
+        #     result += probability * np.log2(probability)
+        # return -result
 
 
 
-def information_gain(x: pd.DataFrame, y: pd.Series, feature: str) -> float:
-    """
-    Measure how useful a categorical feature is for splitting the data.
+    def information_gain(self,x: pd.DataFrame, y: pd.Series, feature: str) -> float: 
+        """
+        Calculating ``information gain`` for the selected feature.
 
-    :param x: Feature DataFrame aligned by index with ``y``.
-    :type x: pandas.DataFrame
+        :param x: Feature DataFrame aligned by index with ``y``.
+        :type x: pandas.DataFrame
 
-    :param y: Target class labels.
-    :type y: pandas.Series
+        :param y: Target class labels.
+        :type y: pandas.Series
 
-    :param feature: Name of the categorical feature to evaluate.
-    :type feature: str
+        :param feature: Name of the categorical feature to evaluate.
+        :type feature: str
 
-    :returns: Information gain for this feature.
-    :rtype: float
+        :returns: Information gain for this feature.
+        :rtype: float
 
-    :raises ValueError: If the feature is missing, ``x`` is empty, row counts or indices do not match, or the target or selected feature has missing values.
-    """
-    if not(feature in x.columns):
-        raise ValueError(f"{feature} is not exist.")
-    if len(x) != len(y):
-        raise ValueError("X and y must contain the same number of samples.")
+        :raises ValueError: If the feature is missing, ``x`` is empty, row counts or indices do not match, or the target or selected feature has missing values.
+        """
+        if not(feature in x.columns):
+            raise ValueError(f"{feature} is not exist.")
+        if len(x) != len(y):
+            raise ValueError("X and y must contain the same number of samples.")
 
-    if not x.index.equals(y.index):
-        raise ValueError("X and y must have matching indxes.")
+        if not x.index.equals(y.index):
+            raise ValueError("X and y must have matching indxes.")
 
-    if x.empty:
-        raise ValueError("X must not be empty.")
+        if x.empty:
+            raise ValueError("X must not be empty.")
 
-    if y.isna().any():
-        raise ValueError("y must not contain missing values.")
+        if y.isna().any():
+            raise ValueError("y must not contain missing values.")
 
-    if x[feature].isna().any():
-        raise ValueError(f"Feature '{feature}' must not contain missing values.")
-    
-    rows_n: int = y.shape[0]
-    weighted_entropy: float = 0.0
+        if x[feature].isna().any():
+            raise ValueError(f"Feature '{feature}' must not contain missing values.")
+        
+        
+        
+        # Encode the feature categories as integers.
+        feature_codes, feature_categories = pd.factorize(
+            x[feature],
+            sort=False
+        )
 
-    for _, indexes in x.groupby(feature).groups.items():
-        y_subset: pd.Series = y.loc[indexes]
-        weight: float = len(y_subset) / rows_n
-        subset_entropy: float = entropy(y_subset)
-        weighted_entropy += weight * subset_entropy
+        # Encode target classes as integers.
+        target_codes, target_classes = pd.factorize(
+            y,
+            sort=False
+        )
 
-    gain:float = entropy(y) -weighted_entropy
-    return gain
+        # Convert to contiguous int32 NumPy arrays.
+        feature_array = np.ascontiguousarray(
+            feature_codes,
+            dtype=np.int32
+        )
+
+        target_array = np.ascontiguousarray(
+            target_codes,
+            dtype=np.int32
+        )
+
+        # Get dimensions.
+        n_samples = len(y)
+        n_categories = len(feature_categories)
+        n_classes = len(target_classes)
+
+        # Calculate target entropy using C.
+        target_entropy = self.entropy(y)
+
+        # Get pointers to the NumPy arrays.
+        feature_ptr = feature_array.ctypes.data_as(
+            ctypes.POINTER(ctypes.c_int)
+        )
+
+        target_ptr = target_array.ctypes.data_as(
+            ctypes.POINTER(ctypes.c_int)
+        )
+
+        # Calculate information gain using C/OpenMP.
+        gain = self.information_gain_func(
+            feature_ptr,
+            target_ptr,
+            n_samples,
+            n_categories,
+            n_classes,
+            target_entropy
+        )
+
+        return gain
+            
+
+        # python approach to calculate information gain:
+
+
+        # rows_n: int = y.shape[0]
+        # weighted_entropy: float = 0.0
+
+        # for _, indexes in x.groupby(feature).groups.items():
+
+        #     # grouby groups the DataFrame by the unique values.
+
+        #     # groups is a dictionary where the keys are the unique values of the feature, 
+        #     # and the values are the indexes of the rows that have that value.
+
+        #     # items() returns (feaure_value, indexes) pairs.
+
+        #     y_subset: pd.Series = y.loc[indexes]
+        #     weight: float = len(y_subset) / rows_n
+        #     subset_entropy: float = self.entropy(y_subset)
+        #     weighted_entropy += weight * subset_entropy
+
+        # gain:float = self.entropy(y) -weighted_entropy
+        # return gain
