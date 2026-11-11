@@ -11,10 +11,11 @@ class DecisionTreeClassifier:
 
     this is a dataset where all cells are str values.
     """
-    def __init__(self, criterion:str="entropy", max_depth:int = 8, random_state: int=29):
+    def __init__(self, criterion:str="entropy", max_depth:int = 8, random_state: int=29, approach:str = "c") -> None:
         self.criterion : str= criterion
         self.max_depth : int= max_depth
         self.random_state : int= random_state
+        self.approach : str= approach
 
         lib = ctypes.CDLL("/home/user/Desktop/machine-learning-from-scratch/src/ml_from_scratch/c_backend/src/dt.so")
         self.entropy_func = lib.entropy
@@ -251,15 +252,16 @@ class DecisionTreeClassifier:
         labels: pd.Series = y.value_counts() # this is a series with index as label and value as count of that label.
         labels = labels[labels > 0] # fix log2(0) error
 
-        labels_array = labels.to_numpy(dtype=np.int32).ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-        result: float = self.entropy_func(labels_array, len(labels), rows_n)
-        return result
-    
-        # result:float = 0.0
-        # for i in range(labels.shape[0]):
-        #     probability = labels.iloc[i] / rows_n # The frequency of specific label divied by total rows.
-        #     result += probability * np.log2(probability)
-        # return -result
+        if self.approach == "c":
+            labels_array = labels.to_numpy(dtype=np.int32).ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+            result: float = self.entropy_func(labels_array, len(labels), rows_n)
+            return result
+        else:
+            result:float = 0.0
+            for i in range(labels.shape[0]):
+                probability = labels.iloc[i] / rows_n # The frequency of specific label divied by total rows.
+                result += probability * np.log2(probability)
+            return -result
 
 
 
@@ -299,79 +301,80 @@ class DecisionTreeClassifier:
             raise ValueError(f"Feature '{feature}' must not contain missing values.")
         
         
+        if self.approach == "c":
         
-        # Encode the feature categories as integers.
-        feature_codes, feature_categories = pd.factorize(
-            x[feature],
-            sort=False
-        )
+            """ 
+            A dense integer code assigns each category a compact ID:
+            red → 0, blue → 1, green → 2. It uses one integer per value, 
+            but those numbers are just labels—not an order or measure.
+            """
 
-        # Encode target classes as integers.
-        target_codes, target_classes = pd.factorize(
-            y,
-            sort=False
-        )
+            # Encode the feature categories as integers.
+            feature_codes, feature_categories = pd.factorize(
+                x[feature],
+                sort=False
+            )
 
-        # Convert to contiguous int32 NumPy arrays.
-        feature_array = np.ascontiguousarray(
-            feature_codes,
-            dtype=np.int32
-        )
+            # Encode target classes as integers.
+            target_codes, target_classes = pd.factorize(
+                y,
+                sort=False
+            )
 
-        target_array = np.ascontiguousarray(
-            target_codes,
-            dtype=np.int32
-        )
+            # Convert to contiguous int32 NumPy arrays.
+            feature_array = np.ascontiguousarray(
+                feature_codes,
+                dtype=np.int32
+            )
 
-        # Get dimensions.
-        n_samples = len(y)
-        n_categories = len(feature_categories)
-        n_classes = len(target_classes)
+            target_array = np.ascontiguousarray(
+                target_codes,
+                dtype=np.int32
+            )
 
-        # Calculate target entropy using C.
-        target_entropy = self.entropy(y)
+            # Get dimensions.
+            n_samples = len(y)
+            n_categories = len(feature_categories)
+            n_classes = len(target_classes)
 
-        # Get pointers to the NumPy arrays.
-        feature_ptr = feature_array.ctypes.data_as(
-            ctypes.POINTER(ctypes.c_int)
-        )
+            # Calculate target entropy using C.
+            target_entropy = self.entropy(y)
 
-        target_ptr = target_array.ctypes.data_as(
-            ctypes.POINTER(ctypes.c_int)
-        )
+            # Get pointers to the NumPy arrays.
+            feature_ptr = feature_array.ctypes.data_as(
+                ctypes.POINTER(ctypes.c_int)
+            )
 
-        # Calculate information gain using C/OpenMP.
-        gain = self.information_gain_func(
-            feature_ptr,
-            target_ptr,
-            n_samples,
-            n_categories,
-            n_classes,
-            target_entropy
-        )
+            target_ptr = target_array.ctypes.data_as(
+                ctypes.POINTER(ctypes.c_int)
+            )
 
+            # Calculate information gain using C/OpenMP.
+            gain = self.information_gain_func(
+                feature_ptr,
+                target_ptr,
+                n_samples,
+                n_categories,
+                n_classes,
+                target_entropy
+            )
+        else:
+            rows_n: int = y.shape[0]
+            weighted_entropy: float = 0.0
+
+            for _, indexes in x.groupby(feature).groups.items():
+
+                # grouby groups the DataFrame by the unique values.
+
+                # groups is a dictionary where the keys are the unique values of the feature, 
+                # and the values are the indexes of the rows that have that value.
+
+                # items() returns (feaure_value, indexes) pairs.
+
+                y_subset: pd.Series = y.loc[indexes]
+                weight: float = len(y_subset) / rows_n
+                subset_entropy: float = self.entropy(y_subset)
+                weighted_entropy += weight * subset_entropy
+
+            gain:float = self.entropy(y) -weighted_entropy
         return gain
-            
-
-        # python approach to calculate information gain:
-
-
-        # rows_n: int = y.shape[0]
-        # weighted_entropy: float = 0.0
-
-        # for _, indexes in x.groupby(feature).groups.items():
-
-        #     # grouby groups the DataFrame by the unique values.
-
-        #     # groups is a dictionary where the keys are the unique values of the feature, 
-        #     # and the values are the indexes of the rows that have that value.
-
-        #     # items() returns (feaure_value, indexes) pairs.
-
-        #     y_subset: pd.Series = y.loc[indexes]
-        #     weight: float = len(y_subset) / rows_n
-        #     subset_entropy: float = self.entropy(y_subset)
-        #     weighted_entropy += weight * subset_entropy
-
-        # gain:float = self.entropy(y) -weighted_entropy
-        # return gain
