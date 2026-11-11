@@ -28,7 +28,17 @@ class DecisionTreeClassifier:
         self.information_gain_func.restype = ctypes.c_double
 
 
+    @property
+    def approach(self)->str:
+        return self._approach
 
+    @approach.setter
+    def approach(self, approach:str)->None:
+        if not isinstance(approach, str):
+            raise TypeError("You need to enter string value as approach.")
+        if approach not in ["c", "python"]:
+            raise ValueError("This approach is not implemented.")
+        self._approach :str = approach
 
 
     @property
