@@ -185,9 +185,9 @@ class OneHotEncoder:
 
         output = input.copy()
         if isinstance(output, pd.Series):
-            return output.map(self.map_)
+            return output.astype(object).map(self.map_)
         for key, value in self.map_.items():
-            output[key] = output[key].map(value)
+            output[key] = output[key].astype(object).map(value)
         return output
 
     def fit_transform(self, input:pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
