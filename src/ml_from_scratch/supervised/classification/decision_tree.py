@@ -2,6 +2,55 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import ctypes
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+
+_LIBRARY = None
+
+
+def _load_library() -> ctypes.CDLL:
+    """
+    Load the compiled C kernels once (``c_backend/src/dt.so``, created by ``c_backend/build.sh``).
+
+    The path is computed from this file, so the project works from any folder or machine.
+    The environment variable ``ML_FROM_SCRATCH_DT_LIB`` can point to another build.
+    """
+    global _LIBRARY
+    if _LIBRARY is not None:
+        return _LIBRARY
+
+    suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    default = Path(__file__).resolve().parents[2] / "c_backend" / "src" / f"dt{suffix}"
+    path = Path(os.environ.get("ML_FROM_SCRATCH_DT_LIB", default))
+    if not path.exists():
+        raise FileNotFoundError(f"{path} was not found. Build it first: sh src/ml_from_scratch/c_backend/build.sh")
+
+    lib = ctypes.CDLL(str(path))
+    int_p = ctypes.POINTER(ctypes.c_int)
+
+    # first version: one call per (node, feature)
+    lib.entropy.argtypes = [int_p, ctypes.c_int, ctypes.c_int]
+    lib.entropy.restype = ctypes.c_double
+    lib.information_gain.argtypes = [int_p, int_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double]
+    lib.information_gain.restype = ctypes.c_double
+
+    # batched version: one call per node, OpenMP over the features
+    i32_1d = np.ctypeslib.ndpointer(np.int32, ndim=1, flags="C_CONTIGUOUS")
+    i32_2d = np.ctypeslib.ndpointer(np.int32, ndim=2, flags="C_CONTIGUOUS")
+    f64_1d = np.ctypeslib.ndpointer(np.float64, ndim=1, flags="C_CONTIGUOUS")
+    lib.info_gain_batch.argtypes = [i32_2d, ctypes.c_int, i32_1d, i32_1d, ctypes.c_int, i32_1d, ctypes.c_int,
+                                    i32_1d, ctypes.c_int, ctypes.c_int, ctypes.c_int64, f64_1d]
+    lib.info_gain_batch.restype = None
+    lib.get_parallel_seconds.argtypes = []
+    lib.get_parallel_seconds.restype = ctypes.c_double
+    lib.reset_parallel_seconds.argtypes = []
+    lib.reset_parallel_seconds.restype = None
+
+    _LIBRARY = lib
+    return lib
 
 
 class DecisionTreeClassifier:
@@ -11,22 +60,55 @@ class DecisionTreeClassifier:
 
     this is a dataset where all cells are str values.
     """
-    def __init__(self, criterion:str="entropy", max_depth:int = 8, random_state: int=29, approach:str = "c") -> None:
+    def __init__(self, criterion:str="entropy", max_depth:int = 8, random_state: int=29, approach:str = "c",
+                 n_threads:int = 1, parallel_threshold:int = 20000) -> None:
+        """
+        :param approach: ``"python"`` (pandas only), ``"c"`` (C information gain, one call per feature) or
+                         ``"c_fast"`` (data encoded once, one C call per node, OpenMP over the features).
+        :param n_threads: threads used by ``"c_fast"`` for the loop over features (1 = serial).
+        :param parallel_threshold: ``"c_fast"`` goes parallel only if (rows in the node) x (candidate features)
+                                   is at least this value; smaller nodes stay serial.
+        """
         self.criterion : str= criterion
         self.max_depth : int= max_depth
         self.random_state : int= random_state
         self.approach : str= approach
+        self.n_threads : int = n_threads
+        self.parallel_threshold : int = parallel_threshold
+        self._lib = None
+        self._ensure_library()
 
-        lib = ctypes.CDLL("/home/user/Desktop/machine-learning-from-scratch/src/ml_from_scratch/c_backend/src/dt.so")
-        self.entropy_func = lib.entropy
-        self.information_gain_func = lib.information_gain
+    def _ensure_library(self) -> None:
+        """Load the C library when the chosen approach needs it (the pure Python approach does not)."""
+        if self.approach != "python" and self._lib is None:
+            self._lib = _load_library()
+            self.entropy_func = self._lib.entropy
+            self.information_gain_func = self._lib.information_gain
 
-        self.entropy_func.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]
-        self.entropy_func.restype = ctypes.c_double
 
-        self.information_gain_func.argtypes = [ctypes.POINTER(ctypes.c_int),ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double]
-        self.information_gain_func.restype = ctypes.c_double
+    @property
+    def n_threads(self)->int:
+        return self._n_threads
 
+    @n_threads.setter
+    def n_threads(self, n_threads:int)->None:
+        if not isinstance(n_threads, int) or isinstance(n_threads, bool):
+            raise TypeError("n_threads must be an integer.")
+        if n_threads < 1:
+            raise ValueError("n_threads must be at least 1.")
+        self._n_threads :int = n_threads
+
+    @property
+    def parallel_threshold(self)->int:
+        return self._parallel_threshold
+
+    @parallel_threshold.setter
+    def parallel_threshold(self, parallel_threshold:int)->None:
+        if not isinstance(parallel_threshold, int) or isinstance(parallel_threshold, bool):
+            raise TypeError("parallel_threshold must be an integer.")
+        if parallel_threshold < 0:
+            raise ValueError("parallel_threshold must not be negative.")
+        self._parallel_threshold :int = parallel_threshold
 
     @property
     def approach(self)->str:
@@ -36,7 +118,7 @@ class DecisionTreeClassifier:
     def approach(self, approach:str)->None:
         if not isinstance(approach, str):
             raise TypeError("You need to enter string value as approach.")
-        if approach not in ["c", "python"]:
+        if approach not in ["c", "python", "c_fast"]:
             raise ValueError("This approach is not implemented.")
         self._approach :str = approach
 
@@ -123,10 +205,78 @@ class DecisionTreeClassifier:
         self.classes_ :list = np.unique(y)
 
         self.default_class_ = y.mode().iloc[0]
-        self.tree_ = self._build_tree(x=x, y=y, features=self.features_)
+        self._ensure_library()
+        if self.approach == "c_fast":
+            self.tree_ = self._fit_fast(x, y)
+        else:
+            self.tree_ = self._build_tree(x=x, y=y, features=self.features_)
 
         x = x.reset_index(drop=True)
         y = y.reset_index(drop=True)
+
+
+    def _fit_fast(self, x: pd.DataFrame, y: pd.Series):
+        """
+        Fast builder: encode the data ONCE, then work only with integer arrays.
+
+        Every feature value becomes a small integer code (red -> 0, blue -> 1, ...), the classes too.
+        A node is just an array of row numbers, so no pandas object is created inside the recursion.
+        The result is the same dictionary tree as the other approaches (original names and values).
+        """
+        categories, columns = [], []
+        for name in self.features_:
+            codes, uniques = pd.factorize(x[name])
+            columns.append(codes.astype(np.int32))
+            categories.append(uniques)
+
+        classes, y_codes = np.unique(y.to_numpy(), return_inverse=True)   # sorted classes: ties -> smallest label
+        data = SimpleNamespace(
+            X=np.ascontiguousarray(np.column_stack(columns), dtype=np.int32),
+            y=np.ascontiguousarray(y_codes.reshape(-1), dtype=np.int32),
+            n_values=np.array([len(u) for u in categories], dtype=np.int32),
+            n_classes=len(classes),
+            classes=classes,
+            categories=categories,
+            names=self.features_,
+        )
+        rows = np.arange(len(x), dtype=np.int32)
+        return self._build_fast(data, rows, list(range(len(self.features_))), 0)
+
+    def _build_fast(self, data, rows: np.ndarray, features: list, depth: int):
+        """
+        Build the subtree of one node (``rows`` = row numbers of the node, ``features`` = column numbers).
+
+        :returns: a subtree dictionary or a class label.
+        """
+        counts = np.bincount(data.y[rows], minlength=data.n_classes)
+        majority = data.classes[int(counts.argmax())]
+        if np.count_nonzero(counts) == 1 or depth >= self.max_depth or not features:
+            return majority                                          # pure node, depth limit, or no feature left
+
+        candidates = np.asarray(features, dtype=np.int32)
+        gains = np.empty(len(candidates), dtype=np.float64)
+        self._lib.info_gain_batch(                                   # ONE call: the gain of every candidate feature
+            data.X, data.X.shape[1], data.y, rows, len(rows), candidates, len(candidates),
+            data.n_values, data.n_classes, self.n_threads, self.parallel_threshold, gains,
+        )
+        best = int(gains.argmax())                                   # first maximum, like max() on the dict
+        if gains[best] <= 0:
+            return majority
+
+        feature = features[best]
+        n_values = int(data.n_values[feature])
+        values = data.X[rows, feature]
+        sizes = np.bincount(values, minlength=n_values)
+        sort_type = np.uint8 if n_values <= 256 else np.uint16 if n_values <= 65536 else np.int32
+        grouped = rows[np.argsort(values.astype(sort_type), kind="stable")]   # rows of each category side by side
+        ends = np.cumsum(sizes)
+
+        remaining = [f for f in features if f != feature]
+        branches = {}
+        for code in np.flatnonzero(sizes):
+            child_rows = grouped[ends[code] - sizes[code]:ends[code]]
+            branches[data.categories[feature][code]] = self._build_fast(data, child_rows, remaining, depth + 1)
+        return {"feature": data.names[feature], "branches": branches}
 
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
