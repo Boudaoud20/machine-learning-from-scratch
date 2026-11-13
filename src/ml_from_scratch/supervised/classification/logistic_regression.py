@@ -1,13 +1,18 @@
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from ml_from_scratch.c_backend.gradient_descent import gd_fit
 
 
 class LogisticRegression :
 
-    def __init__(self,learning_rate:float = 0.04,iteration_count:int=1000) ->None:
+    def __init__(self,learning_rate:float = 0.04,iteration_count:int=1000, random_state:int|None=None,
+                 approach:str="python", n_threads:int=1) ->None:
             self.learning_rate:float = learning_rate
             self.iteration_count: int= iteration_count
+            self.random_state = random_state
+            self.approach = approach
+            self.n_threads = n_threads
             self.weights: np.ndarray  = np.array([])
             self.bias: float | None = None
 
@@ -36,6 +41,43 @@ class LogisticRegression :
             raise ValueError("Iteration count must be a positive integer.")
         self._iteration_count = value
 
+
+
+    @property
+    def random_state(self) -> int | None:
+        return self._random_state
+
+    @random_state.setter
+    def random_state(self, value: int | None) -> None:
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            raise TypeError("random_state must be an integer or None.")
+        if value is not None and value < 0:
+            raise ValueError("random_state must be a non-negative integer.")
+        self._random_state = value
+
+    @property
+    def approach(self) -> str:
+        return self._approach
+
+    @approach.setter
+    def approach(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("approach must be a string.")
+        if value not in ("python", "numpy", "c"):
+            raise ValueError('approach must be "python", "numpy" or "c".')
+        self._approach = value
+
+    @property
+    def n_threads(self) -> int:
+        return self._n_threads
+
+    @n_threads.setter
+    def n_threads(self, value: int) -> None:
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError("n_threads must be an integer.")
+        if value < 1:
+            raise ValueError("n_threads must be at least 1.")
+        self._n_threads = value
 
 
     def fit(self, x: pd.DataFrame, y_true: pd.Series) -> None:
@@ -70,18 +112,36 @@ class LogisticRegression :
             raise ValueError("Training data must not be empty.")
         
         features_count:int = x_arr.shape[1]
-        rnd = np.random.default_rng() 
+        rnd = np.random.default_rng(self.random_state)
         
         weights: list[float] = [rnd.random() for _ in range(features_count)]  
         bias:float = rnd.random()
         self.weights = np.array(weights)
         self.bias = bias  
+        if self.approach == "python":
+            for _ in range(self.iteration_count):
+                y = np.asarray(
+                    self._prediction(weights=self.weights, input_data=x_arr, bias=self.bias),
+                    dtype=float,
+                )
+                self._compute_gradients(x=x_arr,y_pred=y, y_true= y_arr)
+        else:
+            self._fit_fast(x_arr, y_arr)
+
+    def _fit_fast(self, x: np.ndarray, y_true: np.ndarray) -> None:
+        """
+        Train without Python loops over the rows.
+
+        ``approach="numpy"``: the probabilities of all rows come from one matrix product per iteration.
+        ``approach="c"``: the whole gradient descent runs in C with OpenMP (``n_threads`` threads).
+        """
+        if self.approach == "c":
+            self.weights, self.bias = gd_fit(x, y_true, self.weights, self.bias, self.learning_rate,
+                                             self.iteration_count, self.n_threads, logistic=True)
+            return
         for _ in range(self.iteration_count):
-            y = np.asarray(
-                self._prediction(weights=self.weights, input_data=x_arr, bias=self.bias),
-                dtype=float,
-            )
-            self._compute_gradients(x=x_arr,y_pred=y, y_true= y_arr)
+            y_pred = 1 / (1 + np.exp(-(x @ self.weights + self.bias)))
+            self._compute_gradients(x=x, y_pred=y_pred, y_true=y_true)
 
     def _compute_gradients(self, x: np.ndarray, y_pred: np.ndarray, y_true: np.ndarray) -> None:
         """
@@ -147,6 +207,8 @@ class LogisticRegression :
             predicted_value: float = 1 / (1 + np.exp(-linear_value))
             return predicted_value
         else:
+            if self.approach != "python":                       # no Python loop over the rows
+                return 1 / (1 + np.exp(-(input_data @ weights + bias)))
             linear_values: list[float] = [np.dot(row, weights) + bias for row in input_data]
             predicted_values: list[float] = []
             for z in linear_values:
@@ -181,4 +243,3 @@ class LogisticRegression :
         if isinstance(probabilities, np.ndarray):
             return (probabilities >= 0.5).astype(int)
         return int(probabilities >= 0.5)
-        

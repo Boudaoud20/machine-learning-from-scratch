@@ -1,12 +1,17 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# Builds the C kernels: src/dt.so (decision tree) and src/gd.so (linear and logistic regression).
+#   Linux  : sh build.sh   (or bash build.sh)
+#   macOS  : brew install libomp, then replace the gcc line by
+#            clang -O2 -Xpreprocessor -fopenmp -I$(brew --prefix libomp)/include -L$(brew --prefix libomp)/lib -lomp -shared -fPIC <files> -o src/dt.dylib
+#   Windows: gcc -O2 -fopenmp -shared <files> -o src/dt.dll   (MinGW-w64)
 set -eu
-
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-output_dir="$script_dir/src"
-compiler=${CC:-cc}
-
-mkdir -p "$output_dir"
-"$compiler" -std=c11 -O3 -fPIC -shared -fopenmp \
-    "$script_dir/kernel/decision_tree/information_gain.c" \
-    "$script_dir/kernel/decision_tree/tree_kernel.c" \
-    -lm -o "$output_dir/dt.so"
+cd "$(dirname "$0")"
+gcc -O2 -Wall -fopenmp -shared -fPIC \
+    kernel/decision_tree/information_gain.c \
+    kernel/decision_tree/tree_kernel.c \
+    -o src/dt.so -lm
+echo "built $(pwd)/src/dt.so"
+gcc -O3 -Wall -fopenmp -shared -fPIC \
+    kernel/regression/gradient_descent.c \
+    -o src/gd.so -lm
+echo "built $(pwd)/src/gd.so"
