@@ -1,18 +1,11 @@
-"""Part-by-part benchmark of LinearRegression and LogisticRegression.   Run from the project root:
+"""Benchmark of LinearRegression and LogisticRegression, part by part.   Run from the project root:
 
     python benchmarks/gd_part_by_part.py
     python benchmarks/gd_part_by_part.py --rows 400000 --features 100 --threads 1,2,4,6,12
 
-PART A  serial restructure, small data so that the slow row loops can finish:
-        approach "python" (your original) -> "numpy" (matrix products) -> "c" with 1 thread.
-PART B  OpenMP over the samples ("c" approach) with 1 thread vs p threads, Amdahl's law step by step:
-          f       parallel fraction at p = 1: (time in the per-sample loops) / (total time of fit)
-          S_p     measured speedup T_1 / T_p            E_p  efficiency S_p / p
-          Amdahl  ceiling 1 / ((1-f) + f/p)
-          K-F     Karp-Flatt experimentally determined serial fraction (1/S - 1/p) / (1 - 1/p)
-          close   are the weights equal (to 1e-9) to the 1-thread weights?
-PART C  the fair opponent: the "numpy" approach, whose matrix products can use several BLAS threads by themselves.
-        Same data, same p; shows whether the OpenMP kernel beats what NumPy already does for free.
+PART A  serial restructure on small data: approach python -> numpy -> c (1 thread).
+PART B  OpenMP over the samples ("c"), 1 thread against p threads, with Amdahl's law (f, S, E, ceiling, Karp-Flatt).
+PART C  the fair opponent: the numpy approach with several BLAS threads against the OpenMP kernel.
 """
 import argparse
 import contextlib

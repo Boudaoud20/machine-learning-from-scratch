@@ -130,10 +130,10 @@ class LogisticRegression :
 
     def _fit_fast(self, x: np.ndarray, y_true: np.ndarray) -> None:
         """
-        Train without Python loops over the rows.
+        Train without a Python loop over the rows.
 
-        ``approach="numpy"``: the probabilities of all rows come from one matrix product per iteration.
-        ``approach="c"``: the whole gradient descent runs in C with OpenMP (``n_threads`` threads).
+        approach "numpy": one matrix product per iteration.
+        approach "c": the whole gradient descent runs in C with OpenMP (n_threads threads).
         """
         if self.approach == "c":
             self.weights, self.bias = gd_fit(x, y_true, self.weights, self.bias, self.learning_rate,
@@ -231,6 +231,8 @@ class LogisticRegression :
         :rtype: np.ndarray| int
         """
 
+        if isinstance(x, pd.DataFrame):
+            x = x.to_numpy(dtype=float)                  # the trees take a DataFrame, so these models accept one too
         if self.weights.size == 0 or self.bias == None:
             raise ValueError("Model has not been fitted yet.")
         features_n = 1 if len(x.shape) == 1 else x.shape[1]
@@ -243,3 +245,4 @@ class LogisticRegression :
         if isinstance(probabilities, np.ndarray):
             return (probabilities >= 0.5).astype(int)
         return int(probabilities >= 0.5)
+        

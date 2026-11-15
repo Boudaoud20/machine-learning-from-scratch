@@ -1,20 +1,14 @@
-/* gradient_descent.c : batch gradient descent for linear and logistic regression, parallelized with OpenMP.
+/* gradient_descent.c : batch gradient descent of linear and logistic regression, with OpenMP.
  *
- * One call trains the whole model (all iterations), so Python is entered once and the GIL is released for the
- * whole training. Each iteration, for the current weights w and bias b:
- *     z_i    = x_i . w + b
- *     pred_i = z_i                      (linear)       or   1 / (1 + exp(-z_i))   (logistic)
- *     e_i    = pred_i - y_i
- *     g_w    = scale * sum_i e_i * x_i      g_b = scale * sum_i e_i       scale = 2/n (linear), 1/n (logistic)
- *     w -= lr * g_w                         b -= lr * g_b
- * This is exactly the update of the Python versions.
+ * One call trains the whole model (all the iterations), so Python is entered one time and the GIL is released.
+ * Every iteration, with the weights w and the bias b:
+ *     z_i = x_i . w + b      pred_i = z_i (linear) or 1 / (1 + exp(-z_i)) (logistic)      e_i = pred_i - y_i
+ *     g_w = scale * sum_i e_i * x_i      g_b = scale * sum_i e_i      scale = 2/n (linear), 1/n (logistic)
+ *     w -= lr * g_w      b -= lr * g_b
  *
- * Parallel design: the samples are split into contiguous blocks (schedule(static)); every thread accumulates its own
- * partial gradient (no sharing, no locks); one thread adds the partial gradients IN THREAD ORDER and updates w and b.
- * One parallel region lives for all iterations (threads are not recreated every iteration). X is read once per
- * iteration (z, e and the gradient are computed in the same pass).
- *
- * Build: see ../../build.sh
+ * The samples are split in blocks (schedule(static)). Every thread adds its own partial gradient, then one thread
+ * sums the partial gradients in thread order and updates w and b. One parallel region lives for all the iterations
+ * and X is read one time per iteration.
  */
 #include <math.h>
 #include <stdlib.h>

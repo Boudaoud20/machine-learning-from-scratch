@@ -7,16 +7,17 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from ml_from_scratch.supervised.feature_sampling import check_max_features, count_features
+
 
 _LIBRARY = None
 
 
 def _load_library() -> ctypes.CDLL:
     """
-    Load the compiled C kernels once (``c_backend/src/dt.so``, created by ``c_backend/build.sh``).
+    Load the C library once (c_backend/src/dt.so, made by c_backend/build.sh).
 
-    The path is computed from this file, so the project works from any folder or machine.
-    The environment variable ``ML_FROM_SCRATCH_DT_LIB`` can point to another build.
+    The path comes from this file, so it works on every machine. The variable ML_FROM_SCRATCH_DT_LIB can point to another build.
     """
     global _LIBRARY
     if _LIBRARY is not None:
@@ -53,6 +54,38 @@ def _load_library() -> ctypes.CDLL:
     return lib
 
 
+def encode_dataset(x: pd.DataFrame, y: pd.Series) -> SimpleNamespace:
+    """
+    Turn the data into small integers, one time. Every feature value gets a code (red -> 0, blue -> 1 ...) and so does every class.
+    A forest encodes the data once and all its trees share the result.
+
+    :param x: Training features (categorical values).
+    :type x: pandas.DataFrame
+
+    :param y: Class label for each row in ``x``.
+    :type y: pandas.Series
+
+    :returns: An object with X (codes), y (class codes), n_values, n_classes, classes (sorted labels), categories and names.
+    :rtype: types.SimpleNamespace
+    """
+    categories, columns = [], []
+    for name in x.columns:
+        codes, uniques = pd.factorize(x[name])
+        columns.append(codes.astype(np.int32))
+        categories.append(uniques)
+
+    classes, y_codes = np.unique(y.to_numpy(), return_inverse=True)   # sorted classes: ties -> smallest label
+    return SimpleNamespace(
+        X=np.ascontiguousarray(np.column_stack(columns), dtype=np.int32),
+        y=np.ascontiguousarray(y_codes.reshape(-1), dtype=np.int32),
+        n_values=np.array([len(u) for u in categories], dtype=np.int32),
+        n_classes=len(classes),
+        classes=classes,
+        categories=categories,
+        names=list(x.columns),
+    )
+
+
 class DecisionTreeClassifier:
     """
     from sklearn.datasets import fetch_openml
@@ -61,13 +94,17 @@ class DecisionTreeClassifier:
     this is a dataset where all cells are str values.
     """
     def __init__(self, criterion:str="entropy", max_depth:int = 8, random_state: int=29, approach:str = "c",
-                 n_threads:int = 1, parallel_threshold:int = 20000) -> None:
+                 n_threads:int = 1, parallel_threshold:int = 20000,
+                 max_features:int | float | str | None = None, min_samples_split:int = 2) -> None:
         """
         :param approach: ``"python"`` (pandas only), ``"c"`` (C information gain, one call per feature) or
                          ``"c_fast"`` (data encoded once, one C call per node, OpenMP over the features).
         :param n_threads: threads used by ``"c_fast"`` for the loop over features (1 = serial).
         :param parallel_threshold: ``"c_fast"`` goes parallel only if (rows in the node) x (candidate features)
                                    is at least this value; smaller nodes stay serial.
+        :param max_features: How many features a split may look at: ``None`` (all), ``"sqrt"``, ``"log2"``, an
+                             integer or a fraction. A random subset is drawn at every node (Random Forest).
+        :param min_samples_split: A node with fewer rows than this is not split any more.
         """
         self.criterion : str= criterion
         self.max_depth : int= max_depth
@@ -75,16 +112,39 @@ class DecisionTreeClassifier:
         self.approach : str= approach
         self.n_threads : int = n_threads
         self.parallel_threshold : int = parallel_threshold
+        self.max_features = max_features
+        self.min_samples_split : int = min_samples_split
         self._lib = None
         self._ensure_library()
 
     def _ensure_library(self) -> None:
-        """Load the C library when the chosen approach needs it (the pure Python approach does not)."""
+        """Load the C library if the approach needs it (the python approach does not)."""
         if self.approach != "python" and self._lib is None:
             self._lib = _load_library()
             self.entropy_func = self._lib.entropy
             self.information_gain_func = self._lib.information_gain
 
+
+    @property
+    def max_features(self):
+        return self._max_features
+
+    @max_features.setter
+    def max_features(self, max_features)->None:
+        check_max_features(max_features)
+        self._max_features = max_features
+
+    @property
+    def min_samples_split(self)->int:
+        return self._min_samples_split
+
+    @min_samples_split.setter
+    def min_samples_split(self, min_samples_split:int)->None:
+        if not isinstance(min_samples_split, int) or isinstance(min_samples_split, bool):
+            raise TypeError("min_samples_split must be integer value.")
+        if min_samples_split < 2:
+            raise ValueError("min_samples_split must be at least 2.")
+        self._min_samples_split :int = min_samples_split
 
     @property
     def n_threads(self)->int:
@@ -205,6 +265,7 @@ class DecisionTreeClassifier:
         self.classes_ :list = np.unique(y)
 
         self.default_class_ = y.mode().iloc[0]
+        self._prepare_feature_choice(len(self.features_))
         self._ensure_library()
         if self.approach == "c_fast":
             self.tree_ = self._fit_fast(x, y)
@@ -217,43 +278,68 @@ class DecisionTreeClassifier:
 
     def _fit_fast(self, x: pd.DataFrame, y: pd.Series):
         """
-        Fast builder: encode the data ONCE, then work only with integer arrays.
+        Fast builder: encode the data one time, then use only integer arrays.
 
-        Every feature value becomes a small integer code (red -> 0, blue -> 1, ...), the classes too.
-        A node is just an array of row numbers, so no pandas object is created inside the recursion.
-        The result is the same dictionary tree as the other approaches (original names and values).
+        A node is an array of row numbers, so no pandas object is created in the recursion.
+        The result is the same dictionary tree as the other approaches.
         """
-        categories, columns = [], []
-        for name in self.features_:
-            codes, uniques = pd.factorize(x[name])
-            columns.append(codes.astype(np.int32))
-            categories.append(uniques)
-
-        classes, y_codes = np.unique(y.to_numpy(), return_inverse=True)   # sorted classes: ties -> smallest label
-        data = SimpleNamespace(
-            X=np.ascontiguousarray(np.column_stack(columns), dtype=np.int32),
-            y=np.ascontiguousarray(y_codes.reshape(-1), dtype=np.int32),
-            n_values=np.array([len(u) for u in categories], dtype=np.int32),
-            n_classes=len(classes),
-            classes=classes,
-            categories=categories,
-            names=self.features_,
-        )
+        data = encode_dataset(x, y)
         rows = np.arange(len(x), dtype=np.int32)
         return self._build_fast(data, rows, list(range(len(self.features_))), 0)
 
+    def fit_encoded(self, data: SimpleNamespace, rows: np.ndarray) -> "DecisionTreeClassifier":
+        """
+        Fit the tree on some rows of a dataset that was already encoded with encode_dataset.
+
+        A random forest uses this: the data is encoded one time and every tree gets its own bootstrap rows
+        (a row can be repeated). Nothing is copied.
+
+        :param data: The result of encode_dataset(x, y).
+        :type data: types.SimpleNamespace
+
+        :param rows: Row numbers of the sample (int32), repeated numbers are allowed.
+        :type rows: numpy.ndarray
+
+        :returns: The fitted tree.
+        :rtype: DecisionTreeClassifier
+        """
+        rows = np.ascontiguousarray(rows, dtype=np.int32)
+        if rows.size == 0:
+            raise ValueError("rows must not be empty.")
+        self._lib = _load_library()
+        self.features_ = list(data.names)
+        self.classes_ = data.classes
+        counts = np.bincount(data.y[rows], minlength=data.n_classes)
+        self.default_class_ = data.classes[int(counts.argmax())]
+        self._prepare_feature_choice(len(self.features_))
+        self.tree_ = self._build_fast(data, rows, list(range(len(self.features_))), 0)
+        return self
+
+    def _prepare_feature_choice(self, n_features: int) -> None:
+        """Prepare the random choice of the features (nothing to do if all the features are used)."""
+        self._features_per_split = count_features(self.max_features, n_features)
+        self._rng = np.random.default_rng(self.random_state)
+
+    def _candidate_features(self, features: list) -> list:
+        """Features that a split can look at: all of them or a random part (the order is kept)."""
+        k = self._features_per_split
+        if k is None or k >= len(features):
+            return features
+        chosen = self._rng.choice(len(features), size=k, replace=False)
+        return [features[i] for i in sorted(chosen)]
+
     def _build_fast(self, data, rows: np.ndarray, features: list, depth: int):
         """
-        Build the subtree of one node (``rows`` = row numbers of the node, ``features`` = column numbers).
+        Build the subtree of one node (rows = row numbers of the node, features = column numbers).
 
         :returns: a subtree dictionary or a class label.
         """
         counts = np.bincount(data.y[rows], minlength=data.n_classes)
         majority = data.classes[int(counts.argmax())]
-        if np.count_nonzero(counts) == 1 or depth >= self.max_depth or not features:
+        if np.count_nonzero(counts) == 1 or depth >= self.max_depth or not features or len(rows) < self.min_samples_split:
             return majority                                          # pure node, depth limit, or no feature left
 
-        candidates = np.asarray(features, dtype=np.int32)
+        candidates = np.asarray(self._candidate_features(features), dtype=np.int32)
         gains = np.empty(len(candidates), dtype=np.float64)
         self._lib.info_gain_batch(                                   # ONE call: the gain of every candidate feature
             data.X, data.X.shape[1], data.y, rows, len(rows), candidates, len(candidates),
@@ -263,7 +349,7 @@ class DecisionTreeClassifier:
         if gains[best] <= 0:
             return majority
 
-        feature = features[best]
+        feature = int(candidates[best])
         n_values = int(data.n_values[feature])
         values = data.X[rows, feature]
         sizes = np.bincount(values, minlength=n_values)
@@ -273,7 +359,14 @@ class DecisionTreeClassifier:
 
         remaining = [f for f in features if f != feature]
         branches = {}
-        for code in np.flatnonzero(sizes):
+        present = list(np.flatnonzero(sizes))
+        try:
+            # same order as groupby (sorted values), so every approach makes the same random choices
+            # and builds the same tree even with max_features
+            present.sort(key=lambda code: data.categories[feature][code])
+        except TypeError:
+            pass                                                     # values that cannot be sorted keep the code order
+        for code in present:
             child_rows = grouped[ends[code] - sizes[code]:ends[code]]
             branches[data.categories[feature][code]] = self._build_fast(data, child_rows, remaining, depth + 1)
         return {"feature": data.names[feature], "branches": branches}
@@ -308,11 +401,35 @@ class DecisionTreeClassifier:
         if X.isna().any().any():
             raise ValueError("X must not contain missing values.")
 
+        if self.approach == "c_fast":
+            return self._predict_fast(X)
+
         predictions = [
             self._predict_one(sample)
             for _, sample in X.iterrows()
         ]
         return np.asarray(predictions)
+
+    def _predict_fast(self, X: pd.DataFrame) -> np.ndarray:
+        """Predict all the rows together, at every node the rows are split by the value of the feature."""
+        columns = {name: X[name].to_numpy() for name in self.features_}
+        predictions = np.empty(len(X), dtype=object)
+        self._predict_rows(self.tree_, columns, np.arange(len(X)), predictions)
+        return np.asarray(predictions.tolist())
+
+    def _predict_rows(self, node, columns: dict, rows: np.ndarray, predictions: np.ndarray) -> None:
+        if not isinstance(node, dict):
+            predictions[rows] = node                                 # leaf: all these rows get its class
+            return
+
+        values = columns[node["feature"]][rows]
+        known = np.zeros(len(rows), dtype=bool)
+        for value, branch in node["branches"].items():
+            goes_here = values == value
+            known |= goes_here
+            if goes_here.any():
+                self._predict_rows(branch, columns, rows[goes_here], predictions)
+        predictions[rows[~known]] = self.default_class_              # a value that the tree never saw
 
     def _predict_one(self, sample: pd.Series):
         """
@@ -358,12 +475,12 @@ class DecisionTreeClassifier:
         if y.nunique() == 1:
             return y.iloc[0] # leaf
         
-        if depth >= self.max_depth or not features:
+        if depth >= self.max_depth or not features or len(y) < self.min_samples_split:
             return y.mode().iloc[0] # vote
         
         gains = { # calculating IG for each feature
             feature: self.information_gain(x, y, feature)
-            for feature in features
+            for feature in self._candidate_features(features)
         }
 
         best_feature = max(gains, key=gains.get) # select big IG values

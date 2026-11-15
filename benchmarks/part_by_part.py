@@ -1,16 +1,12 @@
-"""Part-by-part benchmark of the decision tree.   Run from the project root:
+"""Benchmark of the decision tree, part by part.   Run from the project root:
 
-    python benchmarks/part_by_part.py                          # real mushroom data (needs internet once)
+    python benchmarks/part_by_part.py
     python benchmarks/part_by_part.py --data synthetic --rows 20000 --threads 1,2,4,8
-    python benchmarks/part_by_part.py --data synthetic --rows 1000000 --approaches c_fast   # big data: skip the slow ones
 
-PART A  serial restructure (no parallelism): approach "python" -> "c" -> "c_fast" with 1 thread.
-PART B  OpenMP over the features: "c_fast" with p threads, with Amdahl's law applied step by step:
-          T_p     wall-clock time of fit (median, after a warm-up)
-          S_p     measured speedup T_1 / T_p            E_p  efficiency S_p / p
-          Amdahl  ceiling 1 / ((1-f) + f/p), where f = (time in the parallel feature loop at 1 thread) / (total time)
-          K-F     Karp-Flatt serial fraction (1/S - 1/p) / (1 - 1/p)
-          same    is the tree identical to the 1-thread tree?
+PART A  serial restructure (1 thread): approach python -> c -> c_fast.
+PART B  OpenMP over the features (c_fast), 1 thread against p threads, with Amdahl's law:
+        f = time of the feature loop at 1 thread / total time, ceiling = 1 / ((1 - f) + f / p),
+        S = T1 / Tp, E = S / p, K-F = Karp-Flatt serial fraction.
 """
 import argparse
 import os

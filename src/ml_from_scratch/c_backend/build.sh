@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the C kernels: src/dt.so (decision tree) and src/gd.so (linear and logistic regression).
+# Builds the C kernels: src/dt.so (decision tree), src/gd.so (linear and logistic regression) and
+# src/par.so (the OpenMP loop used by the ensembles) and src/boost.so (split search of XGBoost).
 #   Linux  : sh build.sh   (or bash build.sh)
 #   macOS  : brew install libomp, then replace the gcc line by
 #            clang -O2 -Xpreprocessor -fopenmp -I$(brew --prefix libomp)/include -L$(brew --prefix libomp)/lib -lomp -shared -fPIC <files> -o src/dt.dylib
@@ -15,3 +16,11 @@ gcc -O3 -Wall -fopenmp -shared -fPIC \
     kernel/regression/gradient_descent.c \
     -o src/gd.so -lm
 echo "built $(pwd)/src/gd.so"
+gcc -O2 -Wall -fopenmp -shared -fPIC \
+    kernel/ensemble/parallel_loop.c \
+    -o src/par.so
+echo "built $(pwd)/src/par.so"
+gcc -O2 -Wall -fopenmp -shared -fPIC \
+    kernel/ensemble/exact_split.c \
+    -o src/boost.so -lm
+echo "built $(pwd)/src/boost.so"

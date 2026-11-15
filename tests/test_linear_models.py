@@ -1,8 +1,7 @@
-"""Tests of LinearRegression and LogisticRegression approaches.  Run from the project root:  python -m pytest tests -q
-(build the C library first:  bash src/ml_from_scratch/c_backend/build.sh)
+"""Tests of LinearRegression and LogisticRegression. Run from the project root:  python -m pytest tests -q
+(build the C library first:  sh src/ml_from_scratch/c_backend/build.sh)
 
-Why 'allclose' and not '==': the three approaches add numbers in a different order (row loop, matrix product, per-thread
-partial sums). Floating-point addition is not associative, so the weights agree to ~1e-12, not bit for bit.
+The approaches add the numbers in a different order, so the weights are compared with allclose and not with ==.
 """
 import sys
 from pathlib import Path

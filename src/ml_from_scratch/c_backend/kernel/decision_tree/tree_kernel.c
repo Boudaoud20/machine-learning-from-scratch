@@ -1,10 +1,9 @@
-/* tree_kernel.c : batched information gain for the decision tree, with OpenMP over the candidate features.
+/* tree_kernel.c : information gain of all the candidate features of a node, in one call.
  *
- * Why batched: the Python tree used to call C once per (node, feature) and rebuild pandas objects every time.
- * Here Python encodes the data once (integer category codes) and asks for the gain of ALL candidate features of a
- * node in a single call. Each feature is independent, so the loop over features is the parallel loop.
+ * Python encodes the data one time (integer codes), so one call can compute the gain of every feature.
+ * The features are independent, so the loop over the features is the OpenMP loop.
  *
- * Build together with information_gain.c:  see ../../build.sh
+ * Build together with information_gain.c, see ../../build.sh
  */
 #include <math.h>
 #include <stdint.h>
