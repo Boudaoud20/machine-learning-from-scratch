@@ -1,1 +1,308 @@
 # machine-learning-from-scratch
+
+Classic machine-learning algorithms written from scratch with NumPy and pandas, with optional C kernels (OpenMP)
+for the slow parts. The goal is to understand every line: linear models, decision trees, ensembles and boosting,
+preprocessing, and a grid search that works with any model of the library.
+
+- **Readable code.** Every model has validated parameters, the same `fit(x, y)` / `predict(x)` interface, and docstrings.
+- **Fast when you need it.** Most models have an `approach` parameter: a plain Python loop, NumPy, Python threads,
+  or a C kernel parallelized with OpenMP (`n_threads`).
+- **One grid search for everything.** `GridSearch` tunes any model that has `fit` and `predict`, and runs the
+  trainings at the same time.
+
+## Contents
+
+- [What is inside](#what-is-inside)
+- [Requirements and setup](#requirements-and-setup)
+- [Quick start](#quick-start)
+- [Choosing how a model runs: `approach` and `n_threads`](#choosing-how-a-model-runs-approach-and-n_threads)
+- [Grid search](#grid-search)
+- [The C backend](#the-c-backend)
+- [Tests and benchmarks](#tests-and-benchmarks)
+- [Project layout](#project-layout)
+- [Conventions](#conventions)
+- [Limitations](#limitations)
+- [License](#license)
+
+## What is inside
+
+| Area | Classes and functions |
+|---|---|
+| Linear models | `LinearRegression`, `LogisticRegression` (gradient descent) |
+| Trees | `DecisionTreeClassifier` (entropy), `DecisionTreeRegressor` (CART, squared error), `DecisionStump` |
+| Ensembles | `BaggingClassifier/Regressor`, `RandomForestClassifier/Regressor`, `VotingClassifier/Regressor`, `StackingClassifier/Regressor`, `AdaBoostClassifier` |
+| Boosting | `GradientBoostingClassifier/Regressor`, `XGBoostClassifier/Regressor`, `LightGBMClassifier/Regressor` |
+| Preprocessing | `split`, `shuffle`, `k_fold_indices`, `StandardScaler`, `OrdinalEncoder`, `OneHotEncoder`, `drop_missing`, `fill_missing`, `missing_summary` |
+| Losses | `mse`, `rmse`, `mae`, `bce` |
+| Regularization | `l1_penalty`, `l2_penalty`, `elastic_net_penalty` and their gradients |
+| Optimization | `GridSearch` (K-fold cross validation, any model) |
+| C backend | OpenMP kernels for the trees, gradient descent, the ensemble loops, XGBoost splits and grid search |
+
+## Requirements and setup
+
+- Python 3.10 or newer
+- `numpy`, `pandas`, `matplotlib`
+- `pytest` (only to run the tests)
+- `scikit-learn`, `xgboost`, `lightgbm` (optional: only for the comparison tests and benchmarks)
+- `gcc` with OpenMP (only for the C kernels, see [The C backend](#the-c-backend))
+
+The project has no installer: run your code from the project root and put `src` on the Python path.
+
+```bash
+export PYTHONPATH=src                                  # or: sys.path.insert(0, "src") in your script
+sh src/ml_from_scratch/c_backend/build.sh              # optional: builds the C kernels
+```
+
+Without the C kernels everything works with `approach="python"`, `"numpy"` or `"threads"`. Asking for `"c"` without
+building them raises a `FileNotFoundError` that tells you to run `build.sh`.
+
+## Quick start
+
+All the examples below were run as written. Models take a pandas `DataFrame` for `x` and a `Series` for `y`.
+
+```python
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(0)
+x = pd.DataFrame(rng.normal(size=(600, 3)), columns=["a", "b", "c"])
+y_reg = pd.Series(2 * x["a"] - x["b"] + 0.1 * rng.normal(size=600))      # a number to predict
+y_clf = pd.Series(((x["a"] + x["b"]) > 0).astype(int))                   # a class, 0 or 1
+```
+
+**Linear and logistic regression**
+
+```python
+from ml_from_scratch.losses.regression import mse
+from ml_from_scratch.supervised.classification.logistic_regression import LogisticRegression
+from ml_from_scratch.supervised.regression.linear_regression import LinearRegression
+
+model = LinearRegression(learning_rate=0.05, iteration_count=500, approach="numpy")
+model.fit(x, y_reg)
+print(mse(y_reg.to_numpy(), model.predict(x)))
+
+classifier = LogisticRegression(learning_rate=0.1, iteration_count=300, approach="c", n_threads=2)
+classifier.fit(x, y_clf)
+print((classifier.predict(x) == y_clf.to_numpy()).mean())
+```
+
+**Decision tree on categories**
+
+```python
+from ml_from_scratch.supervised.classification.decision_tree import DecisionTreeClassifier
+
+colors = pd.DataFrame({"color": rng.choice(["red", "green", "blue"], 300), "size": rng.choice(["S", "M", "L"], 300)})
+label = pd.Series((colors["color"] == "red").astype(int))
+tree = DecisionTreeClassifier(max_depth=3)
+tree.fit(colors, label)
+print(tree.predict(colors))
+```
+
+**Boosting, with probabilities**
+
+`predict` gives the class. `predict(x, return_score=True)` gives the probability of class 1 (use it for AUC and other
+ranking metrics).
+
+```python
+from ml_from_scratch.supervised.ensemble.light_gradient_boosting import LightGBMClassifier
+
+booster = LightGBMClassifier(n_estimators=50, learning_rate=0.1, num_leaves=15, max_depth=5, min_child_samples=20)
+booster.fit(x, y_clf)
+labels = booster.predict(x)
+probabilities = booster.predict(x, return_score=True)
+```
+
+**Ensembles trained at the same time**
+
+Ensembles that need several models take a function without arguments that returns a **new** model each time it is
+called (a factory), so that every model of the ensemble is independent.
+
+```python
+from ml_from_scratch.supervised.ensemble.bagging import BaggingRegressor
+from ml_from_scratch.supervised.ensemble.random_forest import RandomForestRegressor
+from ml_from_scratch.supervised.regression.decision_tree import DecisionTreeRegressor
+
+forest = RandomForestRegressor(n_estimators=20, max_depth=6, approach="threads", n_threads=4)
+forest.fit(x, y_reg)
+
+bagging = BaggingRegressor(lambda: DecisionTreeRegressor(max_depth=4), n_estimators=10,
+                           approach="threads", n_threads=2)
+bagging.fit(x, y_reg)
+print(bagging.predict(x).shape)
+```
+
+**Preprocessing**
+
+`StandardScaler` works **in place** and takes the *positions* of the columns to scale.
+
+```python
+from ml_from_scratch.preprocessing.cross_validation import k_fold_indices
+from ml_from_scratch.preprocessing.data_splitting import split
+from ml_from_scratch.preprocessing.scaling import StandardScaler
+
+data = x.copy()
+data["target"] = y_reg
+train, validation, test = split(data, 0.7, 0.15, 0.15)
+
+scaler = StandardScaler(columns=[0, 1, 2])
+scaler.fit(train)
+scaler.transform(train)                     # train is changed, nothing is returned
+scaler.transform(validation)
+
+folds = k_fold_indices(len(x), n_splits=5)  # a list of (train rows, validation rows)
+```
+
+## Choosing how a model runs: `approach` and `n_threads`
+
+| Model | `approach` | What `n_threads` does |
+|---|---|---|
+| `LinearRegression`, `LogisticRegression` | `"python"`, `"numpy"`, `"c"` | OpenMP over the samples (`"c"`) |
+| `DecisionTreeClassifier` | `"python"`, `"c"`, `"c_fast"` (default `"c"`) | OpenMP over the features |
+| `RandomForest*`, `Bagging*`, `Voting*`, `Stacking*` | `"python"`, `"threads"`, `"c"` | models trained at the same time (Python threads, or an OpenMP loop) |
+| `XGBoost*` | `"python"`, `"c"` | OpenMP over the features in the split search |
+| `GridSearch` | `"python"`, `"threads"`, `"c"` | candidates and folds trained at the same time |
+| `DecisionTreeRegressor`, `GradientBoosting*`, `LightGBM*`, `AdaBoostClassifier` | none | none |
+
+`RandomForestClassifier` also has `tree_approach` (`"python"`, `"c"`, `"c_fast"`) for the trees inside the forest.
+The models are seeded, so `n_threads` is meant to change the time and not the predictions.
+
+## Grid search
+
+`GridSearch` tries every combination of a parameter grid with K-fold cross validation, keeps the best one, and trains
+it again on all the data. It works with any model that has `fit(x, y)` and `predict(x)`, so it also works with a
+model you write yourself.
+
+```python
+from ml_from_scratch.optimization.grid_search import GridSearch, accuracy
+
+search = GridSearch(LinearRegression,                                    # a class is a valid "make_model"
+                    {"learning_rate": [0.001, 0.01, 0.05], "iteration_count": [100, 500]},
+                    scoring=mse,                                         # scoring(y_true, y_pred) -> float
+                    n_splits=5, approach="threads", n_threads=4)
+search.fit(x, y_reg)
+
+print(search.best_params_, search.best_score_)
+print(search.results_)                                                   # one row per candidate, with the rank
+predictions = search.predict(x)                                          # the best model, trained on all the data
+```
+
+- `make_model` receives the parameters as keyword arguments and returns a **new** model. A class does this by itself.
+  For an ensemble, wrap the factory: `lambda **p: BaggingRegressor(lambda: DecisionTreeRegressor(max_depth=4), **p)`.
+- `scoring` is any `scoring(y_true, y_pred)`. Use `greater_is_better=True` for scores like `accuracy`, and the default
+  `False` for errors like `mse`.
+- Fold `i` gives the seed `random_state + i` to every candidate (unless `random_state` is itself in the grid), so the
+  candidates are compared in the same conditions.
+- After `fit`: `best_params_`, `best_score_`, `best_index_`, `results_` (a DataFrame with `mean_score`, `std_score` and
+  `rank`), `fold_scores_`, `best_estimator_` (with `refit=True`) and `fast_path_`.
+
+**A fast path in C.** With `approach="c"`, a `LinearRegression` or `LogisticRegression` scored with `mse`, `rmse`,
+`mae` or `accuracy` runs the whole search (train, predict and score of every candidate and fold) in one C call with
+OpenMP. Any other model or metric uses the generic loop, and `fast_path_` tells you which one ran.
+
+```python
+fast = GridSearch(LogisticRegression, {"learning_rate": [0.01, 0.1], "iteration_count": [100, 300]},
+                  scoring=accuracy, greater_is_better=True, approach="c", n_threads=4)
+fast.fit(x, y_clf)
+print(fast.fast_path_)       # True
+```
+
+**Metrics that need probabilities.** The score is computed from `predict`, which gives labels. For AUC and similar
+metrics, give the model a `predict` that returns probabilities:
+
+```python
+class LightGBMProbability(LightGBMClassifier):
+    def predict(self, x):
+        return super().predict(x, return_score=True)
+
+# search = GridSearch(LightGBMProbability, {"num_leaves": [4, 8]}, scoring=my_auc, greater_is_better=True)
+```
+
+**Staged searches.** A grid is the product of its lists, so a grid over many parameters grows very fast
+(5 parameters with 4 values each is 1,024 candidates). A common approach is to search 2 parameters at a time and
+carry the best values to the next search.
+
+## The C backend
+
+The C sources are in `src/ml_from_scratch/c_backend/kernel/`, and the Python wrappers (ctypes) are in `c_backend/`.
+
+```bash
+sh src/ml_from_scratch/c_backend/build.sh
+```
+
+This builds five libraries in `c_backend/src/`:
+
+| Library | Used by | Environment variable to use another build |
+|---|---|---|
+| `dt.so` | `DecisionTreeClassifier` | `ML_FROM_SCRATCH_DT_LIB` |
+| `gd.so` | `LinearRegression`, `LogisticRegression` | `ML_FROM_SCRATCH_GD_LIB` |
+| `par.so` | the OpenMP loop of the ensembles and of `GridSearch` | `ML_FROM_SCRATCH_PAR_LIB` |
+| `boost.so` | the split search of `XGBoost*` | `ML_FROM_SCRATCH_BOOST_LIB` |
+| `gs.so` | the C fast path of `GridSearch` | `ML_FROM_SCRATCH_GS_LIB` |
+
+On Linux the build needs `gcc` with OpenMP. The first lines of `build.sh` explain macOS (`libomp`) and Windows (MinGW-w64).
+The libraries have the extension of your system (`.so`, `.dylib`, `.dll`).
+
+## Tests and benchmarks
+
+```bash
+python -m pytest tests -q
+```
+
+Build the C kernels first: the tests of the C approaches are skipped when a kernel is missing. The tests and benchmarks
+that compare with scikit-learn, xgboost or lightgbm are skipped when those packages are not installed.
+
+The benchmarks compare the approaches of the library (and scikit-learn, and xgboost / lightgbm if they are installed),
+and show 1 thread against `p` threads with Amdahl's law. Run them from the project root:
+
+```bash
+python benchmarks/part_by_part.py              # decision tree: python -> c -> c_fast, then OpenMP
+python benchmarks/gd_part_by_part.py           # linear and logistic regression: python -> numpy -> c, then OpenMP
+python benchmarks/ensembles_part_by_part.py    # ensembles against other libraries, and 1 thread against p threads
+python benchmarks/profile_fit.py --rows 500000 # where the time of a tree fit goes
+```
+
+Results depend on your machine, so none are listed here. Each script has options (rows, threads), see its first lines.
+
+The notebooks in `src/ml_from_scratch/notebooks/` show a decision tree, logistic regression and linear regression
+step by step.
+
+## Project layout
+
+```
+.
+├── benchmarks/                  speed and quality benchmarks
+├── tests/                       pytest tests
+└── src/ml_from_scratch/
+    ├── c_backend/               C kernels (kernel/), ctypes wrappers, build.sh
+    ├── losses/                  mse, rmse, mae, bce
+    ├── notebooks/               step-by-step notebooks
+    ├── optimization/            GridSearch
+    ├── preprocessing/           splitting, shuffling, folds, scaling, encoding, missing values
+    ├── regularization/          L1, L2, elastic net
+    └── supervised/
+        ├── classification/      decision tree, decision stump, logistic regression
+        ├── regression/          decision tree, linear regression
+        └── ensemble/            bagging, random forest, voting, stacking, AdaBoost, gradient boosting, XGBoost, LightGBM
+```
+
+## Conventions
+
+- Parameters are validated when they are set, and wrong values raise `TypeError` or `ValueError` with a clear message.
+- `fit(x, y)` takes a `DataFrame` and a `Series` with the same index and returns nothing. Results of a fit end with an
+  underscore (`best_params_`, `results_`).
+- `random_state` makes a model reproducible. Ensembles give every model of the ensemble its own seed.
+- Classifiers for two classes (boosting, logistic regression, AdaBoost) predict 0 or 1.
+
+## Limitations
+
+- The decision trees use the **entropy** criterion only (no Gini).
+- `DecisionTreeClassifier` and `RandomForestClassifier` are designed for categorical features: every distinct value gets
+  an integer code. They accept numeric columns too, but then every distinct number is its own category. For continuous
+  features, the boosting models and the regression trees, which cut on thresholds, are the better fit.
+- `BinaryEncoder` is not implemented yet.
+- `GridSearch` is the only optimizer in `optimization/` (no random search).
+- There is no installer: set `PYTHONPATH=src` as shown above.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
