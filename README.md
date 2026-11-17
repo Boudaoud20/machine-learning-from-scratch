@@ -19,6 +19,7 @@ preprocessing, and a grid search that works with any model of the library.
 - [Grid search](#grid-search)
 - [The C backend](#the-c-backend)
 - [Tests and benchmarks](#tests-and-benchmarks)
+- [Notebooks](#notebooks)
 - [Project layout](#project-layout)
 - [Conventions](#conventions)
 - [Limitations](#limitations)
@@ -263,8 +264,30 @@ python benchmarks/profile_fit.py --rows 500000 # where the time of a tree fit go
 
 Results depend on your machine, so none are listed here. Each script has options (rows, threads), see its first lines.
 
-The notebooks in `src/ml_from_scratch/notebooks/` show a decision tree, logistic regression and linear regression
-step by step.
+## Notebooks
+
+Six notebooks in `src/ml_from_scratch/notebooks/` put the models of the library next to scikit-learn (and next to
+xgboost and lightgbm for boosting), on the same rows. They show the error, how many iterations or how much depth is
+needed, the training time, and 1 thread against `p` threads. They are saved with their outputs.
+
+| Notebook | What it compares |
+|---|---|
+| `regression/linear_regression.ipynb` | `LinearRegression` against scikit-learn on California housing |
+| `classification/logistic_regression.ipynb` | `LogisticRegression` against scikit-learn on breast cancer |
+| `classification/decision_tree.ipynb` | the ID3 `DecisionTreeClassifier` against scikit-learn |
+| `ensemble/bagging_and_random_forest.ipynb` | bagging and random forest, on a classification and a regression dataset |
+| `ensemble/boosting.ipynb` | AdaBoost, gradient boosting, XGBoost and LightGBM against scikit-learn, xgboost and lightgbm |
+| `ensemble/voting_and_stacking.ipynb` | voting and stacking against scikit-learn |
+
+To run them you need `jupyter`, `scikit-learn` (it brings `threadpoolctl`), `xgboost` and `lightgbm`, and the C kernels
+built (see above). The notebooks do not change the Python path, so start Jupyter from the project root like this:
+
+```bash
+PYTHONPATH=src jupyter lab
+```
+
+The California housing and the OpenML datasets are downloaded by scikit-learn the first time and then kept in its
+cache, so the first run needs an internet connection. The breast cancer dataset comes with scikit-learn.
 
 ## Project layout
 
@@ -275,7 +298,7 @@ step by step.
 └── src/ml_from_scratch/
     ├── c_backend/               C kernels (kernel/), ctypes wrappers, build.sh
     ├── losses/                  mse, rmse, mae, bce
-    ├── notebooks/               step-by-step notebooks
+    ├── notebooks/               comparison notebooks (classification, regression, ensemble)
     ├── optimization/            GridSearch
     ├── preprocessing/           splitting, shuffling, folds, scaling, encoding, missing values
     ├── regularization/          L1, L2, elastic net
