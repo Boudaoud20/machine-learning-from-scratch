@@ -30,11 +30,12 @@ preprocessing, and a grid search that works with any model of the library.
 | Area | Classes and functions |
 |---|---|
 | Linear models | `LinearRegression`, `LogisticRegression` (gradient descent) |
+| SVM | `SVMClassifier` (linear, hinge loss, batch / stochastic / mini-batch), `OneVsRestClassifier`, `OneVsOneClassifier`, kernel functions |
 | Trees | `DecisionTreeClassifier` (entropy), `DecisionTreeRegressor` (CART, squared error), `DecisionStump` |
 | Ensembles | `BaggingClassifier/Regressor`, `RandomForestClassifier/Regressor`, `VotingClassifier/Regressor`, `StackingClassifier/Regressor`, `AdaBoostClassifier` |
 | Boosting | `GradientBoostingClassifier/Regressor`, `XGBoostClassifier/Regressor`, `LightGBMClassifier/Regressor` |
 | Preprocessing | `split`, `shuffle`, `k_fold_indices`, `StandardScaler`, `OrdinalEncoder`, `OneHotEncoder`, `drop_missing`, `fill_missing`, `missing_summary` |
-| Losses | `mse`, `rmse`, `mae`, `bce` |
+| Losses | `mse`, `rmse`, `mae`, `bce`, `hinge` |
 | Regularization | `l1_penalty`, `l2_penalty`, `elastic_net_penalty` and their gradients |
 | Optimization | `GridSearch` (K-fold cross validation, any model) |
 | C backend | OpenMP kernels for the trees, gradient descent, the ensemble loops, XGBoost splits and grid search |
@@ -99,6 +100,32 @@ tree.fit(colors, label)
 print(tree.predict(colors))
 ```
 
+**Support Vector Machine**
+
+`SVMClassifier` is a linear soft-margin SVM for two classes, trained by gradient descent on the hinge loss
+J = (lambda / 2) ||w||^2 + mean max(0, 1 - y f(x)). `batch_size` chooses the update: `None` (batch), `1` (stochastic) or a
+group like `32` (mini-batch). Scale the features first. `predict(x, return_score=True)` gives the decision value
+f(x) = w . x + b. The labels can be anything, the smaller one is the negative class.
+
+```python
+from ml_from_scratch.supervised.classification.svm import SVMClassifier
+from ml_from_scratch.supervised.ensemble.multiclass import OneVsOneClassifier, OneVsRestClassifier
+
+svm = SVMClassifier(learning_rate=0.1, lambda_=0.01, epochs=30, batch_size=32, approach="numpy")
+svm.fit(x, y_clf)
+print((svm.predict(x) == y_clf.to_numpy()).mean(), svm.loss_history_[-1])    # accuracy, J after the last epoch
+
+y_three = pd.Series(np.digitize(x["a"], [-0.5, 0.5]))                        # 3 classes: K models (OvR) or K(K-1)/2 (OvO)
+ovr = OneVsRestClassifier(lambda: SVMClassifier(approach="numpy"), approach="threads", n_threads=3)
+ovo = OneVsOneClassifier(lambda: SVMClassifier(approach="numpy"))
+ovr.fit(x, y_three)
+ovo.fit(x, y_three)
+print(len(ovr.estimators_), len(ovo.estimators_))                            # 3 and 3
+```
+
+The kernels of the course (`linear_kernel`, `polynomial_kernel`, `rbf_kernel`, `sigmoid_kernel`, `gram_matrix` in
+`ml_from_scratch.kernels.functions`) take two matrices and return the matrix of similarities.
+
 **Boosting, with probabilities**
 
 `predict` gives the class. `predict(x, return_score=True)` gives the probability of class 1 (use it for AUC and other
@@ -159,6 +186,8 @@ folds = k_fold_indices(len(x), n_splits=5)  # a list of (train rows, validation 
 |---|---|---|
 | `LinearRegression`, `LogisticRegression` | `"python"`, `"numpy"`, `"c"` | OpenMP over the samples (`"c"`) |
 | `DecisionTreeClassifier` | `"python"`, `"c"`, `"c_fast"` (default `"c"`) | OpenMP over the features |
+| `SVMClassifier` | `"python"`, `"numpy"` | not used |
+| `OneVsRestClassifier`, `OneVsOneClassifier` | `"python"`, `"threads"`, `"c"` | binary models trained at the same time |
 | `RandomForest*`, `Bagging*`, `Voting*`, `Stacking*` | `"python"`, `"threads"`, `"c"` | models trained at the same time (Python threads, or an OpenMP loop) |
 | `XGBoost*` | `"python"`, `"c"` | OpenMP over the features in the split search |
 | `GridSearch` | `"python"`, `"threads"`, `"c"` | candidates and folds trained at the same time |
@@ -297,15 +326,16 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
 ├── tests/                       pytest tests
 └── src/ml_from_scratch/
     ├── c_backend/               C kernels (kernel/), ctypes wrappers, build.sh
-    ├── losses/                  mse, rmse, mae, bce
+    ├── kernels/                 linear, polynomial, RBF and sigmoid kernels, Gram matrix
+    ├── losses/                  mse, rmse, mae, bce, hinge
     ├── notebooks/               comparison notebooks (classification, regression, ensemble)
     ├── optimization/            GridSearch
     ├── preprocessing/           splitting, shuffling, folds, scaling, encoding, missing values
     ├── regularization/          L1, L2, elastic net
     └── supervised/
-        ├── classification/      decision tree, decision stump, logistic regression
+        ├── classification/      decision tree, decision stump, logistic regression, SVM
         ├── regression/          decision tree, linear regression
-        └── ensemble/            bagging, random forest, voting, stacking, AdaBoost, gradient boosting, XGBoost, LightGBM
+        └── ensemble/            bagging, random forest, voting, stacking, one-vs-rest / one-vs-one, AdaBoost, gradient boosting, XGBoost, LightGBM
 ```
 
 ## Conventions
@@ -314,7 +344,7 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
 - `fit(x, y)` takes a `DataFrame` and a `Series` with the same index and returns nothing. Results of a fit end with an
   underscore (`best_params_`, `results_`).
 - `random_state` makes a model reproducible. Ensembles give every model of the ensemble its own seed.
-- Classifiers for two classes (boosting, logistic regression, AdaBoost) predict 0 or 1.
+- Classifiers for two classes (boosting, logistic regression, AdaBoost) predict 0 or 1. `SVMClassifier` predicts the original labels.
 
 ## Limitations
 
@@ -323,6 +353,8 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
   an integer code. They accept numeric columns too, but then every distinct number is its own category. For continuous
   features, the boosting models and the regression trees, which cut on thresholds, are the better fit.
 - `BinaryEncoder` is not implemented yet.
+- `SVMClassifier` is linear and trained in the primal. A kernel SVM (dual problem, SMO) is not implemented: the kernel
+  functions are there, but nothing trains with them yet. `SVMClassifier` has no C kernel yet.
 - `GridSearch` is the only optimizer in `optimization/` (no random search).
 - There is no installer: set `PYTHONPATH=src` as shown above.
 
