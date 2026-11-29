@@ -32,6 +32,9 @@ preprocessing, and a grid search that works with any model of the library.
 | Linear models | `LinearRegression`, `LogisticRegression` (gradient descent) |
 | SVM | `SVMClassifier` (linear, hinge loss, batch / stochastic / mini-batch), `OneVsRestClassifier`, `OneVsOneClassifier`, kernel functions |
 | Trees | `DecisionTreeClassifier` (entropy), `DecisionTreeRegressor` (CART, squared error), `DecisionStump` |
+| Clustering | `KMeans` (random sample, random points or k-means++), `AgglomerativeClustering` (single, complete, average, ward, centroid), `DivisiveClustering`, `DBSCAN`, `OPTICS`, `k_distances` |
+| Distances | `euclidean_distance`, `manhattan_distance`, `chebyshev_distance`, `minkowski_distance`, `cosine_similarity`, `cosine_distance`, `pairwise_distances` |
+| Clustering metrics | `inertia`, `silhouette_score`, `davies_bouldin_index`, `calinski_harabasz_index`, `adjusted_rand_index`, `mutual_information`, `normalized_mutual_information` |
 | Ensembles | `BaggingClassifier/Regressor`, `RandomForestClassifier/Regressor`, `VotingClassifier/Regressor`, `StackingClassifier/Regressor`, `AdaBoostClassifier` |
 | Boosting | `GradientBoostingClassifier/Regressor`, `XGBoostClassifier/Regressor`, `LightGBMClassifier/Regressor` |
 | Preprocessing | `split`, `shuffle`, `k_fold_indices`, `StandardScaler`, `OrdinalEncoder`, `OneHotEncoder`, `drop_missing`, `fill_missing`, `missing_summary` |
@@ -126,6 +129,38 @@ print(len(ovr.estimators_), len(ovo.estimators_))                            # 3
 The kernels of the course (`linear_kernel`, `polynomial_kernel`, `rbf_kernel`, `sigmoid_kernel`, `gram_matrix` in
 `ml_from_scratch.kernels.functions`) take two matrices and return the matrix of similarities.
 
+**Clustering**
+
+The clustering models take a `DataFrame` and no target: `fit(x)` stores `labels_` (the cluster of every row). Scale the
+features first. `KMeans` also has `predict` and `cluster_centers_`. The metrics take arrays (`x` and the labels).
+
+```python
+from ml_from_scratch.evaluation.external import adjusted_rand_index
+from ml_from_scratch.evaluation.internal import silhouette_score
+from ml_from_scratch.unsupervised.clustering.agglomerative import AgglomerativeClustering
+from ml_from_scratch.unsupervised.clustering.dbscan import DBSCAN, k_distances
+from ml_from_scratch.unsupervised.clustering.kmeans import KMeans
+from ml_from_scratch.unsupervised.clustering.optics import OPTICS
+
+kmeans = KMeans(n_clusters=3, init="k-means++", n_init=10, approach="numpy")
+kmeans.fit(x)
+print(kmeans.inertia_, silhouette_score(x.to_numpy(), kmeans.labels_), adjusted_rand_index(y_three, kmeans.labels_))
+
+tree = AgglomerativeClustering(n_clusters=3, linkage="ward")   # the dendrogram is tree.merges_, tree.cut(k) cuts it again
+tree.fit(x)
+
+density = DBSCAN(eps=0.5, min_samples=5, approach="numpy")      # label -1 is noise
+density.fit(x)
+print(density.n_clusters_, density.n_noise_, k_distances(x, k=5)[-3:])   # k_distances: the plot that helps to choose eps
+
+reachability = OPTICS(min_samples=5, cluster_eps=0.5)           # one fit, then any cut of the reachability plot
+reachability.fit(x)
+print(len(set(reachability.extract_dbscan(0.8))))
+```
+
+The distances (`pairwise_distances(x, y, metric="manhattan")`, `euclidean_distance`, ...) and the metrics work on arrays and
+can be used on their own.
+
 **Boosting, with probabilities**
 
 `predict` gives the class. `predict(x, return_score=True)` gives the probability of class 1 (use it for AUC and other
@@ -187,6 +222,8 @@ folds = k_fold_indices(len(x), n_splits=5)  # a list of (train rows, validation 
 | `LinearRegression`, `LogisticRegression` | `"python"`, `"numpy"`, `"c"` | OpenMP over the samples (`"c"`) |
 | `DecisionTreeClassifier` | `"python"`, `"c"`, `"c_fast"` (default `"c"`) | OpenMP over the features |
 | `SVMClassifier` | `"python"`, `"numpy"` | not used |
+| `KMeans`, `DBSCAN` | `"python"`, `"numpy"` | not used |
+| `AgglomerativeClustering`, `DivisiveClustering`, `OPTICS` | none | none |
 | `OneVsRestClassifier`, `OneVsOneClassifier` | `"python"`, `"threads"`, `"c"` | binary models trained at the same time |
 | `RandomForest*`, `Bagging*`, `Voting*`, `Stacking*` | `"python"`, `"threads"`, `"c"` | models trained at the same time (Python threads, or an OpenMP loop) |
 | `XGBoost*` | `"python"`, `"c"` | OpenMP over the features in the split search |
@@ -327,11 +364,15 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
 └── src/ml_from_scratch/
     ├── c_backend/               C kernels (kernel/), ctypes wrappers, build.sh
     ├── kernels/                 linear, polynomial, RBF and sigmoid kernels, Gram matrix
+    ├── distances/               euclidean, manhattan, chebyshev, minkowski, cosine, pairwise distances
+    ├── evaluation/              clustering metrics (internal and external)
     ├── losses/                  mse, rmse, mae, bce, hinge
     ├── notebooks/               comparison notebooks (classification, regression, ensemble)
     ├── optimization/            GridSearch
     ├── preprocessing/           splitting, shuffling, folds, scaling, encoding, missing values
     ├── regularization/          L1, L2, elastic net
+    ├── unsupervised/
+    │   └── clustering/          K-Means, agglomerative, divisive, DBSCAN, OPTICS
     └── supervised/
         ├── classification/      decision tree, decision stump, logistic regression, SVM
         ├── regression/          decision tree, linear regression
@@ -353,6 +394,9 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
   an integer code. They accept numeric columns too, but then every distinct number is its own category. For continuous
   features, the boosting models and the regression trees, which cut on thresholds, are the better fit.
 - `BinaryEncoder` is not implemented yet.
+- Clustering: Gaussian mixtures and fuzzy C-means are not implemented. `KMeans` always uses the Euclidean distance. The
+  hierarchical methods and OPTICS build the table of all the distances, so they are for small and medium datasets. There
+  is no C kernel for the clustering.
 - `SVMClassifier` is linear and trained in the primal. A kernel SVM (dual problem, SMO) is not implemented: the kernel
   functions are there, but nothing trains with them yet. `SVMClassifier` has no C kernel yet.
 - `GridSearch` is the only optimizer in `optimization/` (no random search).
