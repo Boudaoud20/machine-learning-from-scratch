@@ -29,12 +29,14 @@ preprocessing, and a grid search that works with any model of the library.
 
 | Area | Classes and functions |
 |---|---|
-| Linear models | `LinearRegression`, `LogisticRegression` (gradient descent) |
+| Linear models | `LinearRegression`, `LogisticRegression` (gradient descent), `LassoRegression` (coordinate descent, exact zeros) |
 | SVM | `SVMClassifier` (linear, hinge loss, batch / stochastic / mini-batch), `OneVsRestClassifier`, `OneVsOneClassifier`, kernel functions |
 | Trees | `DecisionTreeClassifier` (entropy), `DecisionTreeRegressor` (CART, squared error), `DecisionStump` |
 | Clustering | `KMeans` (random sample, random points or k-means++), `AgglomerativeClustering` (single, complete, average, ward, centroid), `DivisiveClustering`, `DBSCAN`, `OPTICS`, `k_distances` |
 | Distances | `euclidean_distance`, `manhattan_distance`, `chebyshev_distance`, `minkowski_distance`, `cosine_similarity`, `cosine_distance`, `pairwise_distances` |
 | Clustering metrics | `inertia`, `silhouette_score`, `davies_bouldin_index`, `calinski_harabasz_index`, `adjusted_rand_index`, `mutual_information`, `normalized_mutual_information` |
+| Feature selection | filter: `VarianceThreshold`, `CorrelationSelector`, `Chi2Selector`; wrapper: `ForwardSelection`, `BackwardElimination`, `RFE`, `ExhaustiveSelection`; embedded: `SelectFromModel`, `permutation_importance` |
+| Feature extraction | `PCA`, `LinearDiscriminantAnalysis`, `TSNE`, `FastICA`, `FactorAnalysis` |
 | Ensembles | `BaggingClassifier/Regressor`, `RandomForestClassifier/Regressor`, `VotingClassifier/Regressor`, `StackingClassifier/Regressor`, `AdaBoostClassifier` |
 | Boosting | `GradientBoostingClassifier/Regressor`, `XGBoostClassifier/Regressor`, `LightGBMClassifier/Regressor` |
 | Preprocessing | `split`, `shuffle`, `k_fold_indices`, `StandardScaler`, `OrdinalEncoder`, `OneHotEncoder`, `drop_missing`, `fill_missing`, `missing_summary` |
@@ -161,6 +163,41 @@ print(len(set(reachability.extract_dbscan(0.8))))
 The distances (`pairwise_distances(x, y, metric="manhattan")`, `euclidean_distance`, ...) and the metrics work on arrays and
 can be used on their own.
 
+**Dimensionality reduction**
+
+The selectors keep some of the original columns (`transform` returns a `DataFrame`). The extractors build new columns
+(`PC1`, `LD1`, `IC1`, `F1`, `TSNE1` ...). Scale the features first (PCA, the Lasso and the weight based importances follow the variance).
+
+```python
+from ml_from_scratch.decomposition.lda import LinearDiscriminantAnalysis
+from ml_from_scratch.decomposition.pca import PCA
+from ml_from_scratch.decomposition.tsne import TSNE
+from ml_from_scratch.feature_selection.embedded import SelectFromModel
+from ml_from_scratch.feature_selection.filters import CorrelationSelector
+from ml_from_scratch.feature_selection.wrappers import ForwardSelection
+from ml_from_scratch.supervised.classification.logistic_regression import LogisticRegression
+from ml_from_scratch.supervised.regression.lasso import LassoRegression
+
+scaled = (x - x.mean()) / x.std(ddof=0)
+
+pca = PCA(n_components=0.95)                      # an integer = that many components, a float = the share of the variance
+z = pca.fit_transform(scaled)
+print(pca.n_components_, pca.explained_variance_ratio_.round(3))
+print(pca.inverse_transform(z).shape)             # back to the original space (an approximation)
+
+lda = LinearDiscriminantAnalysis()                # supervised: at most classes - 1 axes
+print(lda.fit_transform(scaled, y_clf).shape)
+
+print(CorrelationSelector(k=2).fit_transform(scaled, y_reg).columns.tolist())          # filter
+print(SelectFromModel(lambda: LassoRegression(lambda_=0.3)).fit_transform(scaled, y_reg).columns.tolist())   # embedded
+
+forward = ForwardSelection(lambda: LogisticRegression(approach="numpy"), n_features=2)  # wrapper: cross validation score
+forward.fit(scaled, y_clf)
+print(forward.selected_features_, forward.order_, round(forward.best_score_, 3))
+
+print(TSNE(perplexity=20, n_iter=300).fit_transform(scaled.iloc[:100]).shape)   # for looking at the data, no transform for new rows
+```
+
 **Boosting, with probabilities**
 
 `predict` gives the class. `predict(x, return_score=True)` gives the probability of class 1 (use it for AUC and other
@@ -224,6 +261,7 @@ folds = k_fold_indices(len(x), n_splits=5)  # a list of (train rows, validation 
 | `SVMClassifier` | `"python"`, `"numpy"` | not used |
 | `KMeans`, `DBSCAN` | `"python"`, `"numpy"` | not used |
 | `AgglomerativeClustering`, `DivisiveClustering`, `OPTICS` | none | none |
+| `LassoRegression`, the selectors, `PCA`, `LinearDiscriminantAnalysis`, `TSNE`, `FastICA`, `FactorAnalysis` | none (NumPy) | not used |
 | `OneVsRestClassifier`, `OneVsOneClassifier` | `"python"`, `"threads"`, `"c"` | binary models trained at the same time |
 | `RandomForest*`, `Bagging*`, `Voting*`, `Stacking*` | `"python"`, `"threads"`, `"c"` | models trained at the same time (Python threads, or an OpenMP loop) |
 | `XGBoost*` | `"python"`, `"c"` | OpenMP over the features in the split search |
@@ -332,7 +370,7 @@ Results depend on your machine, so none are listed here. Each script has options
 
 ## Notebooks
 
-Six notebooks in `src/ml_from_scratch/notebooks/` put the models of the library next to scikit-learn (and next to
+Thirteen notebooks in `src/ml_from_scratch/notebooks/` put the models of the library next to scikit-learn (and next to
 xgboost and lightgbm for boosting), on the same rows. They show the error, how many iterations or how much depth is
 needed, the training time, and 1 thread against `p` threads. They are saved with their outputs.
 
@@ -344,6 +382,13 @@ needed, the training time, and 1 thread against `p` threads. They are saved with
 | `ensemble/bagging_and_random_forest.ipynb` | bagging and random forest, on a classification and a regression dataset |
 | `ensemble/boosting.ipynb` | AdaBoost, gradient boosting, XGBoost and LightGBM against scikit-learn, xgboost and lightgbm |
 | `ensemble/voting_and_stacking.ipynb` | voting and stacking against scikit-learn |
+| `classification/svm.ipynb` | `SVMClassifier`, one-vs-rest and one-vs-one against scikit-learn |
+| `clustering/kmeans.ipynb` | `KMeans` (the three initializations) against scikit-learn, and the internal and external metrics |
+| `clustering/hierarchical.ipynb` | agglomerative (five linkages, the merge heights) and divisive clustering against scipy and scikit-learn |
+| `clustering/density.ipynb` | `DBSCAN` and `OPTICS` against scikit-learn |
+| `dimensionality_reduction/feature_selection.ipynb` | the filter, wrapper and embedded selectors and `LassoRegression` against scikit-learn |
+| `dimensionality_reduction/pca_and_lda.ipynb` | `PCA` and `LinearDiscriminantAnalysis` against scikit-learn on wine and digits |
+| `dimensionality_reduction/tsne_ica_factor_analysis.ipynb` | `TSNE`, `FastICA` and `FactorAnalysis` against scikit-learn |
 
 To run them you need `jupyter`, `scikit-learn` (it brings `threadpoolctl`), `xgboost` and `lightgbm`, and the C kernels
 built (see above). The notebooks do not change the Python path, so start Jupyter from the project root like this:
@@ -353,7 +398,9 @@ PYTHONPATH=src jupyter lab
 ```
 
 The California housing and the OpenML datasets are downloaded by scikit-learn the first time and then kept in its
-cache, so the first run needs an internet connection. The breast cancer dataset comes with scikit-learn.
+cache, so the first run needs an internet connection. The datasets of the notebooks about SVM, clustering and
+dimensionality reduction (breast cancer, wine, digits, diabetes, and generated data) come with scikit-learn. These notebooks
+run the models on one thread, so they have no 1 thread against `p` threads part.
 
 ## Project layout
 
@@ -364,10 +411,12 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
 └── src/ml_from_scratch/
     ├── c_backend/               C kernels (kernel/), ctypes wrappers, build.sh
     ├── kernels/                 linear, polynomial, RBF and sigmoid kernels, Gram matrix
+    ├── decomposition/           PCA, LDA, t-SNE, FastICA, Factor Analysis
     ├── distances/               euclidean, manhattan, chebyshev, minkowski, cosine, pairwise distances
     ├── evaluation/              clustering metrics (internal and external)
+    ├── feature_selection/       filters, wrappers, SelectFromModel, permutation importance
     ├── losses/                  mse, rmse, mae, bce, hinge
-    ├── notebooks/               comparison notebooks (classification, regression, ensemble)
+    ├── notebooks/               comparison notebooks (classification, regression, ensemble, clustering, dimensionality_reduction)
     ├── optimization/            GridSearch
     ├── preprocessing/           splitting, shuffling, folds, scaling, encoding, missing values
     ├── regularization/          L1, L2, elastic net
@@ -375,7 +424,7 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
     │   └── clustering/          K-Means, agglomerative, divisive, DBSCAN, OPTICS
     └── supervised/
         ├── classification/      decision tree, decision stump, logistic regression, SVM
-        ├── regression/          decision tree, linear regression
+        ├── regression/          decision tree, linear regression, Lasso
         └── ensemble/            bagging, random forest, voting, stacking, one-vs-rest / one-vs-one, AdaBoost, gradient boosting, XGBoost, LightGBM
 ```
 
@@ -399,6 +448,11 @@ cache, so the first run needs an internet connection. The breast cancer dataset 
   is no C kernel for the clustering.
 - `SVMClassifier` is linear and trained in the primal. A kernel SVM (dual problem, SMO) is not implemented: the kernel
   functions are there, but nothing trains with them yet. `SVMClassifier` has no C kernel yet.
+- Dimensionality reduction: UMAP is not implemented. `TSNE` is the exact version (it builds the rows x rows matrices, so it
+  is for a few thousand rows) and has no `transform` for new rows. `PCA` uses the eigenvectors of the covariance matrix
+  (not an SVD of the data). `FastICA` has the symmetric algorithm with the `tanh` function only. `Chi2Selector` is for
+  categorical features. The wrappers train a model for every subset and every fold, so they are slow, and
+  `ExhaustiveSelection` refuses more than 15 columns. The Lasso needs features on the same scale, and has no C kernel.
 - `GridSearch` is the only optimizer in `optimization/` (no random search).
 - There is no installer: set `PYTHONPATH=src` as shown above.
 
