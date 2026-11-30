@@ -1,0 +1,10 @@
+numpy
+pandas
+matplotlib
+scipy
+pytest
+scikit-learn
+xgboost
+lightgbm
+threadpoolctl
+jupyterlab

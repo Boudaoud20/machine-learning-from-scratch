@@ -53,9 +53,10 @@ preprocessing, and a grid search that works with any model of the library.
 - `scikit-learn`, `xgboost`, `lightgbm` (optional: only for the comparison tests and benchmarks)
 - `gcc` with OpenMP (only for the C kernels, see [The C backend](#the-c-backend))
 
-The project has no installer: run your code from the project root and put `src` on the Python path.
+Install the project dependencies, then run your code from the project root and put `src` on the Python path:
 
 ```bash
+python -m pip install -r requirements.txt
 export PYTHONPATH=src                                  # or: sys.path.insert(0, "src") in your script
 sh src/ml_from_scratch/c_backend/build.sh              # optional: builds the C kernels
 ```
